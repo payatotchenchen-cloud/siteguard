@@ -61,17 +61,16 @@ const alertRows = list => list.map(e => `<li class="${e.severity}"><span>${esc(e
 const views = {
   dash: {
     title: 'Site overview',
-     async render(el) {
-    tasks = await api('/tasks');
-    el.innerHTML = `<div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px"><button class="btn" id="addt">New task</button><span class="muted">A task moves to Pending verification when crew presence and equipment hours are met.</span></div>
-      <div class="tcards" id="tcards"></div>
-      <div class="sect"><h3>Completed tasks</h3><span class="muted">Locked after supervisor sign-off. Their records are kept and no longer change.</span></div>
-      <div class="tcards" id="tdone"></div>`;
-    $('#addt').onclick = () => this.edit();
-    $('#tcards').onclick = e => this.click(e);
-    $('#tdone').onclick = e => this.click(e);
-    this.taskLive();
-  },
+         async render(el) {
+      const m = await api('/metrics');
+      el.innerHTML = `<div class="kpis" id="kpis"></div><div class="grid">
+        <section><h3>Task completion by zone</h3><canvas id="c1"></canvas></section>
+        <section><h3>Equipment hours, last 7 days</h3><canvas id="c2"></canvas></section>
+        <section class="wide"><h3>Open alerts</h3><ul class="list" id="al"></ul></section></div>`;
+      mkChart('c1', 'bar', m.tasks.map(t => t.zone), [{ label: 'Planned', data: m.tasks.map(t => t.planned) }, { label: 'Done', data: m.tasks.map(t => t.done) }]);
+      mkChart('c2', 'bar', m.equipment.map(t => t.equipment), [{ label: 'Active h', data: m.equipment.map(t => t.active) }, { label: 'Idle h', data: m.equipment.map(t => t.idle) }], { x: { stacked: true, grid: { display: false } }, y: { stacked: true } });
+      this.m = m; this.live(); this.alerts();
+    },
     live() {
       if (!$('#kpis')) return;
       const n = workers.length || 1, helmets = workers.filter(w => w.helmet).length;
@@ -187,7 +186,7 @@ const views = {
 // ---------- task verification ----------
 const ST = { planned: 'Planned', in_progress: 'In progress', pending_verification: 'Pending verification', completed: 'Completed' };
 const ORDER = ['pending_verification', 'in_progress', 'planned', 'completed'];
-// Annex B checklist. Item 2 (quantity) is the number field; 1 = mandatory.
+// Annex B checklist items; the third value marks mandatory items.
 const CHECK = [['i1', 'Work matches the plan, drawing or specification', 1], ['i3', 'Assigned workers were present (time-in-zone evidence reviewed)', 1],
   ['i4', 'Assigned equipment ran for the planned hours (log reviewed)', 0], ['i5', 'No unresolved safety events for the crew', 1],
   ['i6', 'Work area is clean, tools and materials removed', 1], ['i7', 'Barriers, guards and signs restored or removed as required', 1],
@@ -199,12 +198,16 @@ views.tasks = {
   title: 'Task verification',
   async render(el) {
     tasks = await api('/tasks');
-    el.innerHTML = '<div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px"><button class="btn" id="addt">New task</button><span class="muted">A task moves to Pending verification when crew presence and equipment hours are met.</span></div><div class="tcards" id="tcards"></div>';
+    el.innerHTML = `<div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px"><button class="btn" id="addt">New task</button><span class="muted">A task moves to Pending verification when crew presence and equipment hours are met.</span></div>
+      <div class="tcards" id="tcards"></div>
+      <div class="sect"><h3>Completed tasks</h3><span class="muted">Locked after supervisor sign-off. Their records are kept and no longer change.</span></div>
+      <div class="tcards" id="tdone"></div>`;
     $('#addt').onclick = () => this.edit();
     $('#tcards').onclick = e => this.click(e);
+    $('#tdone').onclick = e => this.click(e);
     this.taskLive();
   },
-     taskLive() {
+  taskLive() {
     const box = $('#tcards'), done = $('#tdone'); if (!box || !done) return;
     const active = tasks.filter(t => t.state !== 'completed').sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
     const finished = tasks.filter(t => t.state === 'completed').sort((a, b) => new Date(b.verified_at) - new Date(a.verified_at));
@@ -212,21 +215,22 @@ views.tasks = {
     done.innerHTML = finished.map(t => this.card(t)).join('') || '<p class="muted">No completed tasks yet.</p>';
   },
   card(t) {
-    const c = t.conditions;
+    const c = t.conditions, locked = t.state === 'completed';
     const bar = (k, label, unit) => !k ? '' : `<div class="cond ${k.ok ? 'ok' : ''}"><span>${label}</span><div class="bar"><i style="width:${Math.min(100, k.target ? k.value / k.target * 100 : 100)}%"></i></div><em>${k.value} / ${k.target} ${unit}</em></div>`;
     const body = t.state === 'planned'
       ? `<p class="muted">Target: ${c.presence.target} crew-hours on site${t.equipment ? ', ' + t.equip_hours + ' h ' + esc(t.equipment) : ''}.</p>`
       : bar(c.presence, 'Crew presence', 'h') + bar(c.equipment, 'Equipment', 'h') +
-        `<div class="cond ${c.safety.ok ? 'ok' : 'bad'}"><span>Safety clearance</span><em>${c.safety.ok ? 'No open events' : c.safety.open + ' unacknowledged'}</em></div>` +
-        `<div class="cond ${t.state === 'completed' ? 'ok' : ''}"><span>Supervisor sign-off</span><em>${t.state === 'completed' ? esc(t.verified_by) + ', ' + ago(t.verified_at) : 'Pending'}</em></div>`;
+        `<div class="cond ${c.safety.ok ? 'ok' : 'bad'}"><span>Safety clearance</span><em>${locked ? 'Cleared at sign-off' : c.safety.ok ? 'No open events' : c.safety.open + ' unacknowledged'}</em></div>` +
+        `<div class="cond ${locked ? 'ok' : ''}"><span>Supervisor sign-off</span><em>${locked ? esc(t.verified_by) + ', ' + ago(t.verified_at) : 'Pending'}</em></div>`;
     const btn = {
       planned: `<button class="btn sm" data-a="start" data-id="${t.id}">Start</button> <button class="btn ghost sm" data-a="edit" data-id="${t.id}">Edit</button>`,
       in_progress: t.equipment ? `<button class="btn ghost sm" data-a="equip" data-id="${t.id}">Log equipment hours</button>` : '',
-      pending_verification: `<button class="btn" data-a="verify" data-id="${t.id}">Verify task</button>`, completed: `<span class="lock">Locked</span> <button class="btn ghost sm" data-a="record" data-id="${t.id}">View record</button>` }[t.state];
-    return `<article class="task ${t.state === 'completed' ? 'locked' : ''}"><div class="th"><h4>${esc(t.name)}</h4><span class="pill st-${t.state}">${ST[t.state]}</span></div>
+      pending_verification: `<button class="btn" data-a="verify" data-id="${t.id}">Verify task</button>`,
+      completed: `<span class="lock">Locked</span> <button class="btn ghost sm" data-a="record" data-id="${t.id}">View record</button>` }[t.state];
+    return `<article class="task ${locked ? 'locked' : ''}"><div class="th"><h4>${esc(t.name)}</h4><span class="pill st-${t.state}">${ST[t.state]}</span></div>
       <p class="muted">${esc(t.zone)} · ${t.planned} units · crew: ${esc(t.crew_names.join(', ') || 'none')}</p>${body}
       ${t.reject_reason && t.state === 'in_progress' ? `<p class="warning">Returned: ${esc(t.reject_reason)}</p>` : ''}
-      <div class="row" style="justify-content:flex-start">${btn}${role === 'admin' && t.state !== 'completed' ? ` <button class="btn ghost sm" data-a="del" data-id="${t.id}">Delete</button>` : ''}</div></article>`;
+      <div class="row" style="justify-content:flex-start">${btn}${role === 'admin' && !locked ? ` <button class="btn ghost sm" data-a="del" data-id="${t.id}">Delete</button>` : ''}</div></article>`;
   },
   async click(e) {
     const b = e.target.closest('[data-a]'); if (!b) return;
@@ -290,25 +294,23 @@ views.tasks = {
     $('#rej').onclick = () => send('reject');
     f.onsubmit = ev => { ev.preventDefault(); send('accept'); };
     $('#dlg').showModal();
+  },
+  // Read-only sign-off record of a completed task; nothing here can be edited.
+  record(t) {
+    let c = {}; try { c = JSON.parse(t.checklist || '{}'); } catch {}
+    const ans = k => ({ yes: 'Yes', no: 'No', na: 'N/A' }[c[k]] || '-');
+    const f = $('#dlgForm');
+    f.innerHTML = `<h3>${esc(t.name)}: sign-off record</h3>
+      <p class="muted">${esc(t.zone)} · crew: ${esc(t.crew_names.join(', '))}<br>Signed off by ${esc(t.verified_by)}, ${new Date(t.verified_at).toLocaleString()}</p>
+      <p>Quantity completed: <b>${t.done}</b> of ${t.planned} planned<br>Crew presence: ${t.conditions.presence.value} h (target ${t.conditions.presence.target})
+      ${t.equipment ? `<br>Equipment: ${t.conditions.equipment.value} h of ${t.equip_hours} h` : ''}<br>Safety clearance: cleared at sign-off</p>
+      <div class="tbl"><table><tbody>${CHECK.map(([k, l]) => `<tr><td>${l}</td><td class="m">${ans(k)}</td></tr>`).join('')}</tbody></table></div>
+      <p class="muted">This record is locked.</p><div class="row"><button type="button" class="btn" id="cx">Close</button></div>`;
+    $('#cx').onclick = () => $('#dlg').close();
+    f.onsubmit = e => { e.preventDefault(); $('#dlg').close(); };
+    $('#dlg').showModal();
   }
 };
-
-views.tasks.record = function (t) {
-  let c = {}; try { c = JSON.parse(t.checklist || '{}'); } catch {}
-  const ans = k => ({ yes: 'Yes', no: 'No', na: 'N/A' }[c[k]] || '-');
-  const f = $('#dlgForm');
-  f.innerHTML = `<h3>${esc(t.name)}: sign-off record</h3>
-    <p class="muted">${esc(t.zone)} · crew: ${esc(t.crew_names.join(', '))}<br>Signed off by ${esc(t.verified_by)}, ${new Date(t.verified_at).toLocaleString()}</p>
-    <p>Quantity completed: <b>${t.done}</b> of ${t.planned} planned<br>Crew presence: ${t.conditions.presence.value} h (target ${t.conditions.presence.target})
-    ${t.equipment ? `<br>Equipment: ${t.conditions.equipment.value} h of ${t.equip_hours} h` : ''}<br>Safety clearance: cleared at sign-off</p>
-    <div class="tbl"><table><tbody>${CHECK.map(([k, l]) => `<tr><td>${l}</td><td class="m">${ans(k)}</td></tr>`).join('')}</tbody></table></div>
-    <p class="muted">This record is locked.</p>
-    <div class="row"><button type="button" class="btn" id="cx">Close</button></div>`;
-  $('#cx').onclick = () => $('#dlg').close();
-  f.onsubmit = e => { e.preventDefault(); $('#dlg').close(); };
-  $('#dlg').showModal();
-};
-
 async function navigate() {
   route = views[location.hash.slice(1)] ? location.hash.slice(1) : 'dash';
   charts.forEach(c => c.destroy()); charts = []; map?.remove(); map = null;
