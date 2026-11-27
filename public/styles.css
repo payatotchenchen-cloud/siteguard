@@ -66,3 +66,7 @@ dialog::backdrop{background:#000a}dialog form{display:grid;gap:12px}.row{display
 .crew{display:grid;gap:6px;max-height:140px;overflow:auto}
 .chk{display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px;color:var(--text)}
 dialog{max-height:90vh;overflow:auto}
+.sect{display:flex;align-items:baseline;gap:12px;margin:28px 0 12px}
+.sect h3{margin:0;font-size:18px}
+.task.locked{border-left:3px solid var(--green)}
+.lock{color:var(--mute);font:500 11px 'IBM Plex Mono',monospace;text-transform:uppercase;letter-spacing:.06em}

@@ -20,7 +20,7 @@ function view(t) {
   let crew = [];
   try { crew = JSON.parse(t.crew || '[]'); } catch {}
   const names = crew.map(id => db.prepare('SELECT name FROM workers WHERE id=?').get(id)?.name).filter(Boolean);
-  const open = crew.length && t.started_at
+  const open = t.state === 'completed' ? 0 : crew.length && t.started_at
     ? db.prepare(`SELECT COUNT(*) n FROM events WHERE ack=0 AND type!='task' AND ts>=? AND worker_id IN (${crew.map(() => '?').join(',')})`).get(t.started_at, ...crew).n
     : 0;
   const need = +((t.planned_hours || 0) * PRESENCE_RATIO).toFixed(1), have = t.presence_hours || 0;
@@ -95,7 +95,9 @@ function register(app, auth, adminOnly) {
     } catch (e) { fail(res, 400, e.message); }
   });
 
-  app.delete('/api/tasks/:id', auth, adminOnly, (req, res) => {
+    app.delete('/api/tasks/:id', auth, adminOnly, (req, res) => {
+    const t = get(req.params.id);
+    if (t && t.state === 'completed') return fail(res, 409, 'Completed tasks are locked and kept as records');
     db.prepare('DELETE FROM tasks WHERE id=?').run(req.params.id);
     broadcast('tasks', list()); res.status(204).end();
   });

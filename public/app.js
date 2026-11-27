@@ -61,16 +61,17 @@ const alertRows = list => list.map(e => `<li class="${e.severity}"><span>${esc(e
 const views = {
   dash: {
     title: 'Site overview',
-    async render(el) {
-      const m = await api('/metrics');
-      el.innerHTML = `<div class="kpis" id="kpis"></div><div class="grid">
-        <section><h3>Task completion by zone</h3><canvas id="c1"></canvas></section>
-        <section><h3>Equipment hours, last 7 days</h3><canvas id="c2"></canvas></section>
-        <section class="wide"><h3>Open alerts</h3><ul class="list" id="al"></ul></section></div>`;
-      mkChart('c1', 'bar', m.tasks.map(t => t.zone), [{ label: 'Planned', data: m.tasks.map(t => t.planned) }, { label: 'Done', data: m.tasks.map(t => t.done) }]);
-      mkChart('c2', 'bar', m.equipment.map(t => t.equipment), [{ label: 'Active h', data: m.equipment.map(t => t.active) }, { label: 'Idle h', data: m.equipment.map(t => t.idle) }], { x: { stacked: true, grid: { display: false } }, y: { stacked: true } });
-      this.m = m; this.live(); this.alerts();
-    },
+     async render(el) {
+    tasks = await api('/tasks');
+    el.innerHTML = `<div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px"><button class="btn" id="addt">New task</button><span class="muted">A task moves to Pending verification when crew presence and equipment hours are met.</span></div>
+      <div class="tcards" id="tcards"></div>
+      <div class="sect"><h3>Completed tasks</h3><span class="muted">Locked after supervisor sign-off. Their records are kept and no longer change.</span></div>
+      <div class="tcards" id="tdone"></div>`;
+    $('#addt').onclick = () => this.edit();
+    $('#tcards').onclick = e => this.click(e);
+    $('#tdone').onclick = e => this.click(e);
+    this.taskLive();
+  },
     live() {
       if (!$('#kpis')) return;
       const n = workers.length || 1, helmets = workers.filter(w => w.helmet).length;
@@ -203,9 +204,12 @@ views.tasks = {
     $('#tcards').onclick = e => this.click(e);
     this.taskLive();
   },
-  taskLive() {
-    const box = $('#tcards'); if (!box) return;
-    box.innerHTML = [...tasks].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state)).map(t => this.card(t)).join('') || '<p class="muted">No tasks yet.</p>';
+     taskLive() {
+    const box = $('#tcards'), done = $('#tdone'); if (!box || !done) return;
+    const active = tasks.filter(t => t.state !== 'completed').sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
+    const finished = tasks.filter(t => t.state === 'completed').sort((a, b) => new Date(b.verified_at) - new Date(a.verified_at));
+    box.innerHTML = active.map(t => this.card(t)).join('') || '<p class="muted">No active tasks.</p>';
+    done.innerHTML = finished.map(t => this.card(t)).join('') || '<p class="muted">No completed tasks yet.</p>';
   },
   card(t) {
     const c = t.conditions;
@@ -218,11 +222,11 @@ views.tasks = {
     const btn = {
       planned: `<button class="btn sm" data-a="start" data-id="${t.id}">Start</button> <button class="btn ghost sm" data-a="edit" data-id="${t.id}">Edit</button>`,
       in_progress: t.equipment ? `<button class="btn ghost sm" data-a="equip" data-id="${t.id}">Log equipment hours</button>` : '',
-      pending_verification: `<button class="btn" data-a="verify" data-id="${t.id}">Verify task</button>`, completed: '' }[t.state];
-    return `<article class="task"><div class="th"><h4>${esc(t.name)}</h4><span class="pill st-${t.state}">${ST[t.state]}</span></div>
+      pending_verification: `<button class="btn" data-a="verify" data-id="${t.id}">Verify task</button>`, completed: `<span class="lock">Locked</span> <button class="btn ghost sm" data-a="record" data-id="${t.id}">View record</button>` }[t.state];
+    return `<article class="task ${t.state === 'completed' ? 'locked' : ''}"><div class="th"><h4>${esc(t.name)}</h4><span class="pill st-${t.state}">${ST[t.state]}</span></div>
       <p class="muted">${esc(t.zone)} · ${t.planned} units · crew: ${esc(t.crew_names.join(', ') || 'none')}</p>${body}
       ${t.reject_reason && t.state === 'in_progress' ? `<p class="warning">Returned: ${esc(t.reject_reason)}</p>` : ''}
-      <div class="row" style="justify-content:flex-start">${btn}${role === 'admin' ? ` <button class="btn ghost sm" data-a="del" data-id="${t.id}">Delete</button>` : ''}</div></article>`;
+      <div class="row" style="justify-content:flex-start">${btn}${role === 'admin' && t.state !== 'completed' ? ` <button class="btn ghost sm" data-a="del" data-id="${t.id}">Delete</button>` : ''}</div></article>`;
   },
   async click(e) {
     const b = e.target.closest('[data-a]'); if (!b) return;
@@ -231,6 +235,7 @@ views.tasks = {
       if (a === 'edit') return this.edit(t);
       if (a === 'equip') return this.equip(t);
       if (a === 'verify') return this.verify(t);
+      if (a === 'record') return this.record(t);
       if (a === 'start') await api('/tasks/' + t.id + '/start', { method: 'POST' });
       if (a === 'del') { if (!confirm('Delete this task?')) return; await api('/tasks/' + t.id, { method: 'DELETE' }); }
       tasks = await api('/tasks'); this.taskLive();
@@ -286,6 +291,22 @@ views.tasks = {
     f.onsubmit = ev => { ev.preventDefault(); send('accept'); };
     $('#dlg').showModal();
   }
+};
+
+views.tasks.record = function (t) {
+  let c = {}; try { c = JSON.parse(t.checklist || '{}'); } catch {}
+  const ans = k => ({ yes: 'Yes', no: 'No', na: 'N/A' }[c[k]] || '-');
+  const f = $('#dlgForm');
+  f.innerHTML = `<h3>${esc(t.name)}: sign-off record</h3>
+    <p class="muted">${esc(t.zone)} · crew: ${esc(t.crew_names.join(', '))}<br>Signed off by ${esc(t.verified_by)}, ${new Date(t.verified_at).toLocaleString()}</p>
+    <p>Quantity completed: <b>${t.done}</b> of ${t.planned} planned<br>Crew presence: ${t.conditions.presence.value} h (target ${t.conditions.presence.target})
+    ${t.equipment ? `<br>Equipment: ${t.conditions.equipment.value} h of ${t.equip_hours} h` : ''}<br>Safety clearance: cleared at sign-off</p>
+    <div class="tbl"><table><tbody>${CHECK.map(([k, l]) => `<tr><td>${l}</td><td class="m">${ans(k)}</td></tr>`).join('')}</tbody></table></div>
+    <p class="muted">This record is locked.</p>
+    <div class="row"><button type="button" class="btn" id="cx">Close</button></div>`;
+  $('#cx').onclick = () => $('#dlg').close();
+  f.onsubmit = e => { e.preventDefault(); $('#dlg').close(); };
+  $('#dlg').showModal();
 };
 
 async function navigate() {
