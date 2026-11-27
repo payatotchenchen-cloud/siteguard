@@ -52,3 +52,17 @@ dialog::backdrop{background:#000a}dialog form{display:grid;gap:12px}.row{display
 .panel-head h3{margin:0}
 .close{background:none;border:1px solid var(--line);color:var(--mute);width:30px;height:30px;font-size:20px;line-height:1;cursor:pointer;border-radius:2px;transition:.2s}
 .close:hover{color:var(--text);border-color:var(--amber)}
+.tcards{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:14px}
+.task{background:var(--panel);border:1px solid var(--line);padding:16px;display:grid;gap:8px;align-content:start;animation:rise .4s ease both}
+.task .th{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.task h4{margin:0;font:600 20px 'Barlow Condensed',sans-serif;text-transform:uppercase;letter-spacing:.05em}
+.task p{margin:0}
+.st-planned{color:var(--mute)}.st-in_progress{color:var(--amber)}.st-pending_verification{color:#6ea8fe}.st-completed{color:var(--green)}
+.cond{display:grid;grid-template-columns:110px 1fr auto;gap:8px;align-items:center;font-size:12px;color:var(--mute)}
+.cond em{grid-column:3;font:500 12px 'IBM Plex Mono',monospace;font-style:normal}
+.cond.ok em{color:var(--green)}.cond.bad em{color:var(--red)}
+.cond .bar{height:6px;background:#0c1015;border:1px solid var(--line)}
+.cond .bar i{display:block;height:100%;background:var(--amber);transition:width .4s}.cond.ok .bar i{background:var(--green)}
+.crew{display:grid;gap:6px;max-height:140px;overflow:auto}
+.chk{display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px;color:var(--text)}
+dialog{max-height:90vh;overflow:auto}

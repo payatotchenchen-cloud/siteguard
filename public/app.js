@@ -4,6 +4,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const ago = t => { const s = (Date.now() - new Date(t)) / 1000; return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + 'm ago' : new Date(t).toLocaleString(); };
 let token = localStorage.getItem('sg_token'), role = localStorage.getItem('sg_role');
 let workers = [], events = [], charts = [], map, markers = {}, es, route = 'dash';
+let tasks = [];
 
 async function api(path, opt = {}) {
   const r = await fetch('/api' + path, { method: opt.method || 'GET', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opt.body && JSON.stringify(opt.body) });
@@ -39,6 +40,7 @@ function connect() {
   es?.close();
   es = new EventSource('/api/stream?token=' + token);
   es.addEventListener('workers', e => { workers = JSON.parse(e.data); views[route]?.live?.(); });
+  es.addEventListener('tasks', e => { tasks = JSON.parse(e.data); views[route]?.taskLive?.(); });
   es.addEventListener('alert', e => {
     const a = JSON.parse(e.data); events.unshift(a); toast(a.message, a.severity); renderNotes(); views[route]?.alerts?.();
   });
@@ -76,7 +78,7 @@ const views = {
       const act = this.m.equipment.reduce((a, t) => a + t.active, 0), idle = this.m.equipment.reduce((a, t) => a + t.idle, 0);
       const risk = workers.filter(w => w.status !== 'safe').length, pct = Math.round(helmets / n * 100);
       $('#kpis').innerHTML = [['Workers on site', workers.length, ''], ['Helmet compliance', pct + '%', pct < 90 ? 'warn' : ''], ['Workers at risk', risk, risk ? 'bad' : ''],
-        ['Task completion', Math.round(done / plan * 100) + '%', ''], ['Equipment utilisation', Math.round(act / (act + idle) * 100) + '%', '']]
+        ['Task completion', Math.round(done / plan * 100) + '%', ''], ['Awaiting verification', tasks.filter(t => t.state === 'pending_verification').length, tasks.some(t => t.state === 'pending_verification') ? 'warn' : ''], ['Equipment utilisation', Math.round(act / (act + idle) * 100) + '%', '']]
         .map(k => `<div class="kpi ${k[2]}"><small>${k[0]}</small><div>${k[1]}</div></div>`).join('');
     },
     alerts() { const el = $('#al'); if (el) el.innerHTML = alertRows(events.filter(e => !e.ack).slice(0, 12)); }
@@ -178,6 +180,111 @@ const views = {
         <td>${e.ack ? '<span class="muted">acked</span>' : `<button class="btn ghost sm" data-ack="${e.id}">Ack</button>`} ${role === 'admin' ? `<button class="btn ghost sm" data-rm="${e.id}">Delete</button>` : ''}</td></tr>`).join('');
       b.querySelectorAll('[data-rm]').forEach(x => x.onclick = async () => { await api('/events/' + x.dataset.rm, { method: 'DELETE' }); events = events.filter(v => v.id != x.dataset.rm); renderNotes(); this.alerts(); });
     }
+  }
+};
+
+// ---------- task verification ----------
+const ST = { planned: 'Planned', in_progress: 'In progress', pending_verification: 'Pending verification', completed: 'Completed' };
+const ORDER = ['pending_verification', 'in_progress', 'planned', 'completed'];
+// Annex B checklist. Item 2 (quantity) is the number field; 1 = mandatory.
+const CHECK = [['i1', 'Work matches the plan, drawing or specification', 1], ['i3', 'Assigned workers were present (time-in-zone evidence reviewed)', 1],
+  ['i4', 'Assigned equipment ran for the planned hours (log reviewed)', 0], ['i5', 'No unresolved safety events for the crew', 1],
+  ['i6', 'Work area is clean, tools and materials removed', 1], ['i7', 'Barriers, guards and signs restored or removed as required', 1],
+  ['i8', 'Defects found were corrected and re-inspected', 0]];
+
+views.dash.taskLive = function () { this.live(); };
+
+views.tasks = {
+  title: 'Task verification',
+  async render(el) {
+    tasks = await api('/tasks');
+    el.innerHTML = '<div class="row" style="justify-content:flex-start;align-items:center;margin-bottom:12px"><button class="btn" id="addt">New task</button><span class="muted">A task moves to Pending verification when crew presence and equipment hours are met.</span></div><div class="tcards" id="tcards"></div>';
+    $('#addt').onclick = () => this.edit();
+    $('#tcards').onclick = e => this.click(e);
+    this.taskLive();
+  },
+  taskLive() {
+    const box = $('#tcards'); if (!box) return;
+    box.innerHTML = [...tasks].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state)).map(t => this.card(t)).join('') || '<p class="muted">No tasks yet.</p>';
+  },
+  card(t) {
+    const c = t.conditions;
+    const bar = (k, label, unit) => !k ? '' : `<div class="cond ${k.ok ? 'ok' : ''}"><span>${label}</span><div class="bar"><i style="width:${Math.min(100, k.target ? k.value / k.target * 100 : 100)}%"></i></div><em>${k.value} / ${k.target} ${unit}</em></div>`;
+    const body = t.state === 'planned'
+      ? `<p class="muted">Target: ${c.presence.target} crew-hours on site${t.equipment ? ', ' + t.equip_hours + ' h ' + esc(t.equipment) : ''}.</p>`
+      : bar(c.presence, 'Crew presence', 'h') + bar(c.equipment, 'Equipment', 'h') +
+        `<div class="cond ${c.safety.ok ? 'ok' : 'bad'}"><span>Safety clearance</span><em>${c.safety.ok ? 'No open events' : c.safety.open + ' unacknowledged'}</em></div>` +
+        `<div class="cond ${t.state === 'completed' ? 'ok' : ''}"><span>Supervisor sign-off</span><em>${t.state === 'completed' ? esc(t.verified_by) + ', ' + ago(t.verified_at) : 'Pending'}</em></div>`;
+    const btn = {
+      planned: `<button class="btn sm" data-a="start" data-id="${t.id}">Start</button> <button class="btn ghost sm" data-a="edit" data-id="${t.id}">Edit</button>`,
+      in_progress: t.equipment ? `<button class="btn ghost sm" data-a="equip" data-id="${t.id}">Log equipment hours</button>` : '',
+      pending_verification: `<button class="btn" data-a="verify" data-id="${t.id}">Verify task</button>`, completed: '' }[t.state];
+    return `<article class="task"><div class="th"><h4>${esc(t.name)}</h4><span class="pill st-${t.state}">${ST[t.state]}</span></div>
+      <p class="muted">${esc(t.zone)} · ${t.planned} units · crew: ${esc(t.crew_names.join(', ') || 'none')}</p>${body}
+      ${t.reject_reason && t.state === 'in_progress' ? `<p class="warning">Returned: ${esc(t.reject_reason)}</p>` : ''}
+      <div class="row" style="justify-content:flex-start">${btn}${role === 'admin' ? ` <button class="btn ghost sm" data-a="del" data-id="${t.id}">Delete</button>` : ''}</div></article>`;
+  },
+  async click(e) {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const t = tasks.find(x => x.id == b.dataset.id), a = b.dataset.a;
+    try {
+      if (a === 'edit') return this.edit(t);
+      if (a === 'equip') return this.equip(t);
+      if (a === 'verify') return this.verify(t);
+      if (a === 'start') await api('/tasks/' + t.id + '/start', { method: 'POST' });
+      if (a === 'del') { if (!confirm('Delete this task?')) return; await api('/tasks/' + t.id, { method: 'DELETE' }); }
+      tasks = await api('/tasks'); this.taskLive();
+    } catch (err) { toast(err.message); }
+  },
+  edit(t = {}) {
+    const f = $('#dlgForm'), crew = t.crew || [];
+    const field = (k, l, type = 'text', req = false) => `<label>${l}<input name="${k}" type="${type}" ${type === 'number' ? 'min="0" step="any"' : ''} value="${esc(t[k])}" ${req ? 'required' : ''}></label>`;
+    f.innerHTML = `<h3>${t.id ? 'Edit' : 'New'} task</h3>` + field('name', 'Task name', 'text', true) + field('zone', 'Zone') + field('planned', 'Planned quantity (units)', 'number', true) +
+      field('planned_hours', 'Planned crew-hours', 'number', true) + field('equipment', 'Equipment (optional)') + field('equip_hours', 'Planned equipment hours', 'number') +
+      `<label>Crew</label><div class="crew">${workers.map(w => `<label class="chk"><input type="checkbox" name="crew" value="${w.id}" ${crew.includes(w.id) ? 'checked' : ''}> ${esc(w.name)}</label>`).join('')}</div>
+      <p class="err" id="fe"></p><div class="row"><button type="button" class="btn ghost" id="cx">Cancel</button><button class="btn">Save</button></div>`;
+    $('#cx').onclick = () => $('#dlg').close();
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const fd = new FormData(f), body = Object.fromEntries(fd); body.crew = fd.getAll('crew').map(Number);
+      try { await api(t.id ? '/tasks/' + t.id : '/tasks', { method: t.id ? 'PUT' : 'POST', body }); tasks = await api('/tasks'); $('#dlg').close(); this.taskLive(); }
+      catch (err) { $('#fe').textContent = err.message; }
+    };
+    $('#dlg').showModal();
+  },
+  equip(t) {
+    const f = $('#dlgForm');
+    f.innerHTML = `<h3>Log equipment hours</h3><p class="muted">${esc(t.equipment)}: ${t.conditions.equipment.value} of ${t.equip_hours} h logged.</p>
+      <label>Hours to add<input name="hours" type="number" min="0.1" max="24" step="any" required></label><p class="err" id="fe"></p>
+      <div class="row"><button type="button" class="btn ghost" id="cx">Cancel</button><button class="btn">Add</button></div>`;
+    $('#cx').onclick = () => $('#dlg').close();
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      try { await api('/tasks/' + t.id + '/equipment', { method: 'POST', body: { hours: +new FormData(f).get('hours') } }); tasks = await api('/tasks'); $('#dlg').close(); this.taskLive(); }
+      catch (err) { $('#fe').textContent = err.message; }
+    };
+    $('#dlg').showModal();
+  },
+  verify(t) {
+    const f = $('#dlgForm'), c = t.conditions;
+    const row = ([k, label, must]) => `<label>${label}<select name="${k}" ${must ? 'required' : ''}>${must ? '<option value="">Select</option><option>yes</option><option>no</option>' : '<option>na</option><option>yes</option><option>no</option>'}</select></label>`;
+    f.innerHTML = `<h3>Verify: ${esc(t.name)}</h3>
+      <p class="muted">Evidence: ${c.presence.value} h crew presence (target ${c.presence.target})${c.equipment ? ', ' + c.equipment.value + ' h equipment' : ''}. Safety: ${c.safety.ok ? 'clear' : '<span class="critical">' + c.safety.open + ' unacknowledged event(s); acknowledge them first</span>'}.</p>
+      <label>Quantity completed (planned ${t.planned})<input name="done" type="number" min="0" step="any" value="${t.planned}" required></label>` +
+      CHECK.map(row).join('') + `<label>Reason (required to reject)<input name="reason"></label><p class="err" id="fe"></p>
+      <div class="row"><button type="button" class="btn ghost" id="cx">Cancel</button><button type="button" class="btn ghost" id="rej">Reject</button><button class="btn">Accept as completed</button></div>`;
+    const send = async decision => {
+      const fd = new FormData(f), checklist = {}; CHECK.forEach(([k]) => checklist[k] = fd.get(k));
+      try {
+        await api('/tasks/' + t.id + '/verify', { method: 'POST', body: { decision, done: +fd.get('done'), checklist, reason: fd.get('reason') } });
+        tasks = await api('/tasks'); $('#dlg').close(); this.taskLive();
+        toast(decision === 'accept' ? 'Task completed and signed off' : 'Task returned to in progress', 'info');
+      } catch (err) { $('#fe').textContent = err.message; }
+    };
+    $('#cx').onclick = () => $('#dlg').close();
+    $('#rej').onclick = () => send('reject');
+    f.onsubmit = ev => { ev.preventDefault(); send('accept'); };
+    $('#dlg').showModal();
   }
 };
 

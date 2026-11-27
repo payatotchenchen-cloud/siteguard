@@ -42,4 +42,21 @@ if (!db.prepare('SELECT COUNT(*) n FROM users').get().n) {
     }
   });
 }
+// --- Task verification module: extend the tasks table (runs once) ---
+const taskCols = db.prepare('PRAGMA table_info(tasks)').all().map(c => c.name);
+if (!taskCols.includes('state')) {
+  ["state TEXT DEFAULT 'planned'", "crew TEXT DEFAULT '[]'", 'planned_hours REAL DEFAULT 8',
+   'equipment TEXT', 'equip_hours REAL DEFAULT 0', 'equip_done REAL DEFAULT 0',
+   'presence_hours REAL DEFAULT 0', 'started_at TEXT', 'verified_by TEXT', 'verified_at TEXT',
+   'checklist TEXT', 'reject_reason TEXT'].forEach(c => db.exec('ALTER TABLE tasks ADD COLUMN ' + c));
+  // Demo set-up: crew (worker ids), planned hours and equipment for the seeded tasks.
+  const now = new Date().toISOString();
+  const demo = db.prepare('UPDATE tasks SET state=?, crew=?, planned_hours=?, equipment=?, equip_hours=?, started_at=? WHERE name=?');
+  demo.run('in_progress', '[1,3]', 16, 'Tower Crane', 6, now, 'Rebar tying');
+  demo.run('in_progress', '[1]', 8, null, 0, now, 'Formwork');
+  demo.run('planned', '[2]', 12, 'Tower Crane', 8, null, 'Crane lifts');
+  demo.run('planned', '[4]', 10, null, 0, null, 'Conduit install');
+  demo.run('in_progress', '[6]', 12, null, 0, now, 'Masonry');
+  demo.run('planned', '[5]', 4, null, 0, null, 'Inspection');
+}
 module.exports = db;

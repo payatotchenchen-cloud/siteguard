@@ -63,11 +63,12 @@ async function readings() {
   return res.json(); // must return an array of readings in the shape above
 }
 
-function start(ms = 3000) {
+function start(ms = 3000, onTick) {
   setInterval(async () => {
     try {
       (await readings()).forEach(ingest);
       broadcast('workers', db.prepare('SELECT * FROM workers').all());
+      if (onTick) onTick(ms); // lets the task module accrue crew time on every tick
     } catch (e) { console.error('sensor tick failed:', e.message); }
   }, ms);
 }
@@ -82,4 +83,4 @@ function setSite(s) {
   resetWorkers();
 }
 if (!process.env.SENSOR_API_URL) resetWorkers(); // mock mode only
-module.exports = { start, ingest, clients, SITE, setSite };
+module.exports = { start, ingest, clients, SITE, setSite, broadcast, metres };
