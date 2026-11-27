@@ -5,6 +5,7 @@ const bcrypt = require('bcryptjs');
 const path = require('path');
 const db = require('./db');
 const sensors = require('./sensors');
+const tasks = require('./tasks');
 
 const SECRET = process.env.JWT_SECRET || 'dev-only-secret-change-me';
 const DEVICE_KEY = process.env.DEVICE_KEY || 'device-dev-key';
@@ -93,6 +94,8 @@ app.put('/api/site', auth, adminOnly, (req, res) => {
   res.json(sensors.SITE);
 });
 
+tasks.register(app, auth, adminOnly);
+
 // ---- device ingest (real hardware / gateway posts here) ----
 app.post('/api/ingest', (req, res) => {
   if (req.headers['x-api-key'] !== DEVICE_KEY) return res.status(401).json({ error: 'Bad API key' });
@@ -104,10 +107,11 @@ app.post('/api/ingest', (req, res) => {
 app.get('/api/stream', auth, (req, res) => {
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.write(`event: workers\ndata: ${JSON.stringify(db.prepare('SELECT * FROM workers').all())}\n\n`);
+  res.write(`event: tasks\ndata: ${JSON.stringify(tasks.list())}\n\n`); 
   sensors.clients.add(res);
   req.on('close', () => sensors.clients.delete(res));
 });
 
-sensors.start();
+sensors.start(3000, tasks.accrue);
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () => console.log(`Smart Construction running on http://localhost:${PORT}`));
